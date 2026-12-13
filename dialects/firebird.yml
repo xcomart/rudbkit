@@ -121,7 +121,7 @@ bridge:
     users:
       - sql: >-
           SELECT TRIM(SEC$USER_NAME), CAST(NULL AS VARCHAR(1)), SEC$DESCRIPTION,
-          SEC$ACTIVE AS active, SEC$ADMIN AS admin, TRIM(SEC$PLUGIN) AS auth_plugin
+          SEC$ACTIVE AS active, SEC$ADMIN AS "admin", TRIM(SEC$PLUGIN) AS auth_plugin
           FROM SEC$USERS ORDER BY 1
       - sql: >-
           SELECT DISTINCT TRIM(RDB$USER), CAST(NULL AS VARCHAR(1)), CAST(NULL AS VARCHAR(1))
