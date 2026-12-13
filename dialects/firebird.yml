@@ -112,6 +112,52 @@ bridge:
         || ' INCREMENT BY ' || RDB$GENERATOR_INCREMENT
         FROM RDB$GENERATORS WHERE RDB$GENERATOR_NAME = ?
       binds: [name]
+  # Users are the server's (SEC$USERS, where a reader who is no
+  # administrator sees only itself) and the names this database granted
+  # something to. A user and a role of one name are kept apart by
+  # RDB$USER_TYPE: 8 a user, 13 a role. What an owner holds by owning is
+  # recorded as granted by itself, and is left out.
+  security:
+    users:
+      - sql: >-
+          SELECT TRIM(SEC$USER_NAME), CAST(NULL AS VARCHAR(1)), SEC$DESCRIPTION,
+          SEC$ACTIVE AS active, SEC$ADMIN AS admin, TRIM(SEC$PLUGIN) AS auth_plugin
+          FROM SEC$USERS ORDER BY 1
+      - sql: >-
+          SELECT DISTINCT TRIM(RDB$USER), CAST(NULL AS VARCHAR(1)), CAST(NULL AS VARCHAR(1))
+          FROM RDB$USER_PRIVILEGES WHERE RDB$USER_TYPE = 8 AND RDB$USER <> 'PUBLIC'
+    roles:
+      - sql: >-
+          SELECT TRIM(RDB$ROLE_NAME), CAST(NULL AS VARCHAR(1)), RDB$DESCRIPTION,
+          TRIM(RDB$OWNER_NAME) AS owner FROM RDB$ROLES ORDER BY 1
+    privileges:
+      - sql: >-
+          SELECT CASE WHEN p.RDB$PRIVILEGE = 'M' THEN 'role'
+          WHEN p.RDB$FIELD_NAME IS NOT NULL THEN 'column' ELSE 'object' END,
+          CASE p.RDB$PRIVILEGE WHEN 'M' THEN TRIM(p.RDB$RELATION_NAME) WHEN 'S' THEN 'SELECT'
+          WHEN 'I' THEN 'INSERT' WHEN 'U' THEN 'UPDATE' WHEN 'D' THEN 'DELETE'
+          WHEN 'R' THEN 'REFERENCES' WHEN 'X' THEN 'EXECUTE' ELSE 'USAGE' END,
+          CAST(NULL AS VARCHAR(1)), CAST(NULL AS VARCHAR(1)),
+          CASE WHEN p.RDB$PRIVILEGE = 'M' THEN NULL WHEN p.RDB$OBJECT_TYPE = 5 THEN 'PROCEDURE'
+          WHEN p.RDB$OBJECT_TYPE = 14 THEN 'SEQUENCE' WHEN p.RDB$OBJECT_TYPE = 15 THEN 'FUNCTION'
+          WHEN p.RDB$OBJECT_TYPE = 18 THEN 'PACKAGE' ELSE 'TABLE' END,
+          CASE WHEN p.RDB$PRIVILEGE <> 'M' THEN TRIM(p.RDB$RELATION_NAME) END,
+          TRIM(p.RDB$FIELD_NAME), TRIM(p.RDB$GRANTOR),
+          CASE WHEN p.RDB$GRANT_OPTION > 0 THEN 'Y' ELSE 'N' END
+          FROM RDB$USER_PRIVILEGES p
+          WHERE p.RDB$USER = ?
+          AND p.RDB$USER_TYPE = CASE CAST(? AS VARCHAR(4)) WHEN 'ROLE' THEN 13 ELSE 8 END
+          AND p.RDB$PRIVILEGE IN ('S', 'I', 'U', 'D', 'R', 'X', 'G', 'M')
+          AND (p.RDB$GRANTOR IS NULL OR p.RDB$GRANTOR <> p.RDB$USER)
+        binds: [name, kind]
+    members:
+      - sql: >-
+          SELECT TRIM(RDB$USER), CAST(NULL AS VARCHAR(1)),
+          CASE WHEN RDB$GRANT_OPTION > 0 THEN 'Y' ELSE 'N' END,
+          CASE RDB$USER_TYPE WHEN 13 THEN 'ROLE' ELSE 'USER' END
+          FROM RDB$USER_PRIVILEGES WHERE RDB$PRIVILEGE = 'M' AND RDB$RELATION_NAME = ?
+          AND (RDB$GRANTOR IS NULL OR RDB$GRANTOR <> RDB$USER) ORDER BY 1
+        binds: [name]
   types_sequences: false
   multi_row_values: false
   drop_foreign_key: "ALTER TABLE {table} DROP CONSTRAINT {key};"

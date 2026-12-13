@@ -54,6 +54,14 @@ pub struct BridgeSpec {
     /// The server's own text of each kind of object.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub texts: Option<TextsSpec>,
+    /// Where users, roles and their grants are read from, or `null` for a
+    /// product that keeps none. Each of its keys replaces the base's.
+    #[serde(
+        default,
+        deserialize_with = "null_or",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub security: Option<Option<SecuritySpec>>,
 
     // DDL reconstruction.
     /// Whether a statement's object name includes its catalog.
@@ -332,6 +340,57 @@ pub enum Bind {
     Name,
 }
 
+/// Where rudbman's bridge reads a product's users, roles and grants
+/// (`meta/Security.java`). Every query of a list runs; one the server refuses
+/// adds nothing, and what the others found is merged, a principal or a grant
+/// once, as the first query to find it described it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SecuritySpec {
+    /// Whether an account is a user name and a host, as the MySQL family's
+    /// are, and named `user@host`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hosted: Option<bool>,
+    /// Name, host, comment, then properties named by their column labels.
+    /// No binds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub users: Option<Vec<SecurityQuery>>,
+    /// As `users`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roles: Option<Vec<SecurityQuery>>,
+    /// What one principal holds: level, privilege, catalog, schema, object
+    /// type, object, column, grantor, grantable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub privileges: Option<Vec<SecurityQuery>>,
+    /// Who holds one role: name, host, admin option, `USER` or `ROLE`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub members: Option<Vec<SecurityQuery>>,
+}
+
+/// One query of a [`SecuritySpec`] list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SecurityQuery {
+    /// The statement.
+    pub sql: String,
+    /// What the statement's `?` are, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub binds: Vec<PrincipalBind>,
+}
+
+/// A value bound to a security query: a part of the principal asked about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrincipalBind {
+    /// Its name, or a hosted account's user name.
+    Name,
+    /// A hosted account's host; empty where it has none.
+    Host,
+    /// `USER` or `ROLE`, for a product that keeps a user and a role of one
+    /// name apart.
+    Kind,
+}
+
 /// Whether a character literal is written `N'…'`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -483,6 +542,16 @@ impl BridgeSpec {
         };
         if let Some(script) = &self.script {
             check_script(script).map_err(|message| ("bridge.script".to_string(), message))?;
+        }
+        if let Some(Some(security)) = &self.security {
+            for (key, list) in [("users", &security.users), ("roles", &security.roles)] {
+                if list.iter().flatten().any(|query| !query.binds.is_empty()) {
+                    return Err((
+                        format!("bridge.security.{key}"),
+                        "a list of every principal takes no binds".to_string(),
+                    ));
+                }
+            }
         }
         if let Some(text) = &self.hex_literal {
             template("bridge.hex_literal", text, &["hex"])?;
