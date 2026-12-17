@@ -112,6 +112,17 @@ bridge:
     routine: null
     trigger: null
     sequence: null
+  security:
+    hosted: true
+    users:
+      - sql: \"SELECT User, Host, NULL FROM mysql.user\"
+    roles: []
+    privileges:
+      - sql: \"SELECT 'role', FROM_USER, NULL, NULL, NULL, NULL, NULL, NULL, WITH_ADMIN_OPTION FROM mysql.role_edges WHERE TO_USER = ? AND TO_HOST = ?\"
+        binds: [name, host]
+    members:
+      - sql: \"SELECT TO_USER, TO_HOST, WITH_ADMIN_OPTION, NULL FROM mysql.role_edges WHERE FROM_USER = ? AND FROM_HOST = ?\"
+        binds: [name, host]
   qualifies_by_catalog: true
   defers_keys: false
   comments_inline: true
@@ -166,6 +177,17 @@ fn every_bridge_key_reads_and_writes_as_the_bridge_reads_it() {
     assert_eq!(json["comments"]["escape"], "none");
     assert!(json["comments"]["columns"].is_null());
     assert_eq!(json["triggers"]["filters"]["name"], "TRIGGER_NAME");
+    assert_eq!(json["security"]["hosted"], true);
+    assert_eq!(
+        json["security"]["users"][0]["sql"],
+        "SELECT User, Host, NULL FROM mysql.user"
+    );
+    assert!(json["security"]["users"][0].get("binds").is_none());
+    assert_eq!(json["security"]["roles"], serde_json::json!([]));
+    assert_eq!(
+        json["security"]["privileges"][0]["binds"],
+        serde_json::json!(["name", "host"])
+    );
 
     let bare: ProfileFile<IgnoredAny> = parse(
         "bare",
@@ -196,6 +218,28 @@ fn a_bridge_mistake_says_where() {
                 - { sql: x, when: code }\n";
     let error = parse::<IgnoredAny>("when", text).expect_err("refused");
     assert!(error.message.contains("backup_epilogue"), "{error}");
+
+    // A list of every user or role is asked about no one in particular.
+    let text = "api: 1\nname: X\nbase: mysql\nbridge:\n  security:\n    users:\n      \
+                - { sql: x, binds: [name] }\n";
+    let error = parse::<IgnoredAny>("listed", text).expect_err("refused");
+    assert!(
+        error.message.starts_with("bridge.security.users:"),
+        "{error}"
+    );
+
+    let text = "api: 1\nname: X\nbase: mysql\nbridge:\n  security:\n    members:\n      \
+                - { sql: x, binds: [user] }\n";
+    parse::<IgnoredAny>("bind", text).expect_err("not a bind");
+
+    let text = "api: 1\nname: X\nbase: mysql\nbridge:\n  security: null\n";
+    let file = parse::<IgnoredAny>("none", text).expect("reads");
+    let json = serde_json::to_value(file.bridge.expect("bridge")).expect("serializes");
+    assert_eq!(
+        json,
+        serde_json::json!({ "security": null }),
+        "null is sent as one"
+    );
 }
 
 /// What a profile says is what it writes, and nothing it does not.
