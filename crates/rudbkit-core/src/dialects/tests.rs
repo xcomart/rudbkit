@@ -249,6 +249,22 @@ fn a_profile_writes_only_what_it_holds() {
     assert_eq!(to_yaml(&file), "api: 1\nname: Bare\nbase: postgres\n");
 }
 
+/// The driver section's properties are read as text, and written only when
+/// there are any.
+#[test]
+fn a_driver_section_carries_its_connection_properties() {
+    let bare: ProfileFile<IgnoredAny> = parse("tidb", TIDB).expect("reads");
+    let driver = bare.driver.expect("the driver section");
+    assert!(driver.props.is_empty());
+    let written = serde_json::to_value(&driver).expect("writes");
+    assert!(written.get("props").is_none(), "{written}");
+
+    let text = format!("{TIDB}  props:\n    useSSL: \"false\"\n");
+    let file: ProfileFile<IgnoredAny> = parse("tidb", &text).expect("reads");
+    let driver = file.driver.expect("the driver section");
+    assert_eq!(driver.props["useSSL"], "false");
+}
+
 /// An icon is a file when it looks like one, from the profiles' folder when
 /// relative, and otherwise the name of a mark.
 #[test]
@@ -312,6 +328,20 @@ fn every_shipped_profile_reads() {
             file.base
         );
     }
+}
+
+/// TiDB refuses the statement Connector/J makes a session read-only with, so
+/// its profile keeps that to the driver.
+#[test]
+fn tidb_keeps_read_only_to_the_driver() {
+    let file = SHIPPED
+        .iter()
+        .find(|file| file.name == "tidb.yml")
+        .expect("shipped");
+    let text = std::str::from_utf8(file.contents).expect("UTF-8");
+    let file: ProfileFile<IgnoredAny> = parse("tidb", text).expect("reads");
+    let driver = file.driver.expect("the driver section");
+    assert_eq!(driver.props["readOnlyPropagatesToServer"], "false");
 }
 
 // --------------------------------------------------------------- directory

@@ -26,7 +26,10 @@ bridge:
       binds: [schema, name]
 driver:
   class: org.postgresql.Driver
-  maven: org.postgresql:postgresql:42.7.15
+  # Not PostgreSQL's own 42.7.15: its metadata queries spell their operators
+  # `OPERATOR(pg_catalog.~)`, which CockroachDB 25.4 answers with a syntax
+  # error, so that no table and no column is listed.
+  maven: org.postgresql:postgresql:42.7.14
   url_template: "jdbc:postgresql://{host}:{port}/{database}"
   default_port: 26257
   icon: cockroachdb

@@ -31,3 +31,9 @@ driver:
   url_template: "jdbc:mysql://{host}:{port}/{database}"
   default_port: 4000
   icon: tidb
+  props:
+    # For a read-only session Connector/J sends `SET SESSION TRANSACTION READ
+    # ONLY`, which TiDB refuses (error 1235) unless
+    # `tidb_enable_noop_functions` is on, and the session does not open. Not
+    # told to the server, it is still the driver's to keep: it refuses writes.
+    readOnlyPropagatesToServer: "false"

@@ -21,6 +21,7 @@
 //! The shipped profiles are the `dialects/` folder of this repository, so
 //! both applications bring the same ones.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -145,6 +146,15 @@ pub struct ProfileDriver {
     /// or an image file of the user's — see [`icon_ref`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+    /// Connection properties the product needs of its driver.
+    ///
+    /// Unlike the rest of the section this is no part of the definition: a
+    /// session of a driver on the profile's dialect takes them from the
+    /// profile each time it opens, so that a definition saved before the
+    /// profile had them opens with them too. The definition's own properties
+    /// and the connection's go over them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub props: BTreeMap<String, String>,
 }
 
 impl ProfileDriver {

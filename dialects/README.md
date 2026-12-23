@@ -23,6 +23,11 @@ absolute path or one relative to the profiles' folder, beside the profile.
 Each application draws it beside the driver, resampled to its size, and falls
 back to the dialect's mark when the file cannot be read (`icon_ref`).
 
+A profile's `driver.props` are connection properties its product needs. Both
+applications take them from the profile at every connect, under the driver
+definition's own and the connection's, rather than copying them into the
+definition, which is offered once and then the user's.
+
 rudbman reads every part of a profile. rudbgen reads its `driver` section and,
 of its `bridge` half, what its own bridge answers — `detect`,
 `catalog_is_schema` and `comments`; it runs no script.

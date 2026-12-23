@@ -14,8 +14,10 @@
 # A definition is what a new drivers.json starts from, and what an older one
 # is offered once: the user's file is never changed under them. The Maven
 # coordinates pin a driver that was current when they were written; they are a
-# starting point for the downloader, not a requirement. The container suites
-# run against the same versions (each application's bridge/build.gradle).
+# starting point for the downloader, not a requirement. A dialect profile
+# names the same version of a driver it shares with a product here, unless its
+# own product does not take that one. The container suites run against the same
+# versions (each application's bridge/build.gradle).
 #
 # A database product supported from now on is a dialect profile in dialects/,
 # not an entry here.
