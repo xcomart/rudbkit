@@ -207,6 +207,10 @@ mod tests {
     use super::*;
     use crate::url::{CATALOG_PLACEHOLDERS, placeholders_of};
 
+    /// Shipped profiles whose product does not take its driver's current
+    /// release, by id, and the coordinate they stay at. The profile says why.
+    const HELD_BACK: &[(&str, &str)] = &[("cockroachdb", "org.postgresql:postgresql:42.7.14")];
+
     fn every() -> Vec<Builtin> {
         let mut all = builtins(App::Rudbman);
         all.extend(builtins(App::Rudbgen));
@@ -270,7 +274,8 @@ mod tests {
 
     /// A coordinate is a group, an artifact and a version, and a driver has
     /// one version: both applications download the same one, for a built-in
-    /// and for a shipped profile that uses the same driver.
+    /// and for a shipped profile that uses the same driver. One in
+    /// [`HELD_BACK`] is apart from that, and only at the version given there.
     #[test]
     fn coordinates_are_complete_and_one_per_artifact() {
         let mut coordinates: Vec<(String, String)> = every()
@@ -293,6 +298,10 @@ mod tests {
             let parts: Vec<&str> = maven.split(':').collect();
             assert_eq!(parts.len(), 3, "{id}: {maven}");
             assert!(parts.iter().all(|part| !part.is_empty()), "{id}");
+            if let Some((_, held)) = HELD_BACK.iter().find(|(held, _)| *held == id) {
+                assert_eq!(maven, *held, "{id}: held back at a version of its own");
+                continue;
+            }
             let artifact = format!("{}:{}", parts[0], parts[1]);
             let version = versions
                 .entry(artifact.clone())

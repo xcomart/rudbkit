@@ -20,11 +20,11 @@
 //!
 //! # The options are not negotiable
 //!
-//! Everything in [`JvmConfig::options`] is fixed except the heap, the locale and
-//! the caller's extra arguments. `-Xrs` in particular: without it the JVM
-//! installs its own SIGINT/SIGTERM handlers and swallows Ctrl-C and the window
-//! close, and the symptom — a window that will not close — points nowhere near
-//! the JVM.
+//! Everything in [`JvmConfig::options`] is fixed except the heap, the locale,
+//! the caller's extra arguments and the garbage collector those may name.
+//! `-Xrs` in particular: without it the JVM installs its own SIGINT/SIGTERM
+//! handlers and swallows Ctrl-C and the window close, and the symptom — a
+//! window that will not close — points nowhere near the JVM.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -38,6 +38,7 @@ use jni::{Env, InitArgsBuilder, JNIVersion, JavaVM, jni_sig, jni_str};
 use parking_lot::Mutex;
 
 use crate::error::{Error, Result};
+use crate::trial::{self, Trial};
 
 /// Application names supplied to the shared runtime.
 #[derive(Clone, Copy, Debug)]
@@ -57,6 +58,21 @@ static JVM: OnceLock<Jvm> = OnceLock::new();
 /// try to create a VM. `OnceLock::get_or_init` cannot do this on its own
 /// because building the VM is fallible and a failure must not poison the slot.
 static STARTING: Mutex<()> = Mutex::new(());
+
+/// The maximum heap when the caller names none, in megabytes.
+const DEFAULT_HEAP_MB: u32 = 1024;
+
+/// The options that choose a garbage collector. HotSpot takes one at most, and
+/// ends the process over a second.
+const COLLECTORS: [&str; 7] = [
+    "-XX:+UseSerialGC",
+    "-XX:+UseParallelGC",
+    "-XX:+UseParallelOldGC",
+    "-XX:+UseG1GC",
+    "-XX:+UseZGC",
+    "-XX:+UseShenandoahGC",
+    "-XX:+UseEpsilonGC",
+];
 
 /// How the JVM is started.
 ///
@@ -81,7 +97,7 @@ impl JvmConfig {
             identity,
             bridge_jar: bridge_jar.into(),
             java_home: None,
-            heap_mb: 1024,
+            heap_mb: DEFAULT_HEAP_MB,
             extra_args: Vec::new(),
             language: None,
             script: None,
@@ -119,6 +135,10 @@ impl JvmConfig {
     }
 
     /// Appends extra JVM arguments, after the ones this crate sets.
+    ///
+    /// One that chooses a garbage collector replaces this crate's own choice.
+    /// Whatever else is in them, [`Jvm::start`] tries them in a process of
+    /// their own first and answers with an error if the runtime refuses them.
     pub fn with_extra_args(mut self, args: impl IntoIterator<Item = String>) -> Self {
         self.extra_args.extend(args);
         self
@@ -143,11 +163,14 @@ impl JvmConfig {
             "-Xrs".to_string(),
             // Some drivers — Oracle's above all — recurse deeply.
             "-Xss2m".to_string(),
-            // A desktop tool's heap is small; parallel GC threads cost more
-            // than they save.
-            "-XX:+UseSerialGC".to_string(),
             format!("-Xmx{}m", self.heap_mb),
         ];
+        // A desktop tool's heap is small; parallel GC threads cost more than
+        // they save. Only a default, though: the VM takes one collector and no
+        // second opinion.
+        if !self.names_a_collector() {
+            options.push("-XX:+UseSerialGC".to_string());
+        }
         // Matching the app locale is what makes a driver's error messages come
         // back in the language the rest of the window is in.
         if let Some(language) = &self.language {
@@ -163,6 +186,20 @@ impl JvmConfig {
         }
         options.extend(self.extra_args.iter().cloned());
         options
+    }
+
+    /// Whether the extra arguments choose the garbage collector.
+    fn names_a_collector(&self) -> bool {
+        self.extra_args
+            .iter()
+            .any(|arg| COLLECTORS.contains(&arg.trim()))
+    }
+
+    /// Whether the options hold anything the runtime might end the process
+    /// over. What this crate sets by itself is known to work, and is not worth
+    /// a second process at every start.
+    fn needs_trial(&self) -> bool {
+        !self.extra_args.is_empty() || self.heap_mb > DEFAULT_HEAP_MB
     }
 
     /// Picks the Java runtime, in the order of architecture document §4.1.
@@ -509,6 +546,9 @@ fn boot(config: &JvmConfig) -> Result<Jvm> {
         java_home,
         options
     );
+    if config.needs_trial() {
+        try_options(java_home.as_deref(), &options)?;
+    }
 
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()
@@ -531,6 +571,31 @@ fn boot(config: &JvmConfig) -> Result<Jvm> {
 
     rx.recv()
         .map_err(|_| Error::JvmStart("the JVM bootstrap thread died silently".into()))?
+}
+
+/// Shows `options` to the runtime in a process of their own, where a refusal
+/// costs an error message and not this process (see [`trial`]).
+///
+/// A runtime without a launcher, or one that gives no answer, is no reason to
+/// refuse the start: the options may well be fine.
+fn try_options(java_home: Option<&Path>, options: &[String]) -> Result<()> {
+    let launcher = format!("java{}", std::env::consts::EXE_SUFFIX);
+    // Without a home the VM comes from the `java` on `PATH`, and so does this.
+    let java = match java_home {
+        Some(home) => home.join("bin").join(launcher),
+        None => PathBuf::from(launcher),
+    };
+    match trial::run(&java, options) {
+        Trial::Accepted => Ok(()),
+        Trial::Refused(reason) => Err(Error::JvmStart(format!(
+            "the Java runtime refuses its options (check the JVM heap and the extra arguments): \
+             {reason}"
+        ))),
+        Trial::Unknown(why) => {
+            log::warn!("starting the JVM with untried options: {why}");
+            Ok(())
+        }
+    }
 }
 
 /// Runs on the bootstrap thread: loads the selected runtime, creates the VM, resolves
@@ -655,6 +720,34 @@ mod tests {
             assert!(options.contains(&option.into()));
         }
         assert_eq!(options.last().unwrap(), "-Xmx768m");
+    }
+    #[test]
+    fn a_collector_among_the_extra_args_replaces_the_default_one() {
+        let serial = "-XX:+UseSerialGC".to_string();
+        let options = |args: &[&str]| {
+            JvmConfig::new("bridge.jar", ID)
+                .with_extra_args(args.iter().map(|arg| arg.to_string()))
+                .options()
+        };
+        assert!(options(&[]).contains(&serial));
+        // Options about collection that choose no collector.
+        let kept = options(&["-XX:-UseG1GC", "-XX:+UseStringDeduplication"]);
+        assert!(kept.contains(&serial));
+        for collector in COLLECTORS {
+            let options = options(&["-Dfoo=bar", collector]);
+            let named = options
+                .iter()
+                .filter(|option| COLLECTORS.contains(&option.as_str()));
+            assert_eq!(named.collect::<Vec<_>>(), [collector]);
+        }
+    }
+    #[test]
+    fn only_options_a_user_had_a_say_in_are_tried() {
+        let config = || JvmConfig::new("bridge.jar", ID);
+        assert!(!config().with_locale(Some("ko-KR")).needs_trial());
+        assert!(!config().with_heap_mb(512).needs_trial());
+        assert!(config().with_heap_mb(2048).needs_trial());
+        assert!(config().with_extra_args(["-Dfoo=bar".into()]).needs_trial());
     }
     #[test]
     fn language_tags_map_onto_java_locale_properties() {
