@@ -19,7 +19,7 @@ especially useful.
 
 ## Development environment
 
-Use Git, Rust 1.98.0 with `rustfmt` and `clippy`, and a native compiler
+Use Git, Rust 1.100.0 with `rustfmt` and `clippy`, and a native compiler
 toolchain. CI pins that toolchain to match the applications and checks the
 latest stable release only in a non-blocking job. The workspace uses edition
 2024. There is no GUI dependency, no Java bridge to build
