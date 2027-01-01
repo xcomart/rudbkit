@@ -62,6 +62,21 @@ static STARTING: Mutex<()> = Mutex::new(());
 /// The maximum heap when the caller names none, in megabytes.
 const DEFAULT_HEAP_MB: u32 = 1024;
 
+/// The heap the JVM starts with, in megabytes.
+///
+/// Left to itself it starts with a 64th of the machine's memory, and a
+/// collector does not run before much of that has been used: half a gigabyte on
+/// a desktop, most of it garbage.
+const INITIAL_HEAP_MB: u32 = 32;
+
+/// The options that set the heap the JVM starts with.
+const INITIAL_HEAP: [&str; 3] = ["-Xms", "-XX:InitialHeapSize=", "-XX:InitialRAMPercentage="];
+
+/// The options that set how much of the heap may stay free after a collection.
+/// The JVM refuses to start when the lower limit is above the upper one, so
+/// whoever names one of them names both.
+const FREE_RATIOS: [&str; 2] = ["-XX:MinHeapFreeRatio=", "-XX:MaxHeapFreeRatio="];
+
 /// The options that choose a garbage collector. HotSpot takes one at most, and
 /// ends the process over a second.
 const COLLECTORS: [&str; 7] = [
@@ -165,6 +180,15 @@ impl JvmConfig {
             "-Xss2m".to_string(),
             format!("-Xmx{}m", self.heap_mb),
         ];
+        // Grow from a small heap, and give back what a large result no longer
+        // needs: the defaults keep up to 70% of the heap free and in memory.
+        if !self.names_any(&INITIAL_HEAP) {
+            options.push(format!("-Xms{}m", self.heap_mb.min(INITIAL_HEAP_MB)));
+        }
+        if !self.names_any(&FREE_RATIOS) {
+            options.push("-XX:MinHeapFreeRatio=10".to_string());
+            options.push("-XX:MaxHeapFreeRatio=30".to_string());
+        }
         // A desktop tool's heap is small; parallel GC threads cost more than
         // they save. Only a default, though: the VM takes one collector and no
         // second opinion.
@@ -186,6 +210,13 @@ impl JvmConfig {
         }
         options.extend(self.extra_args.iter().cloned());
         options
+    }
+
+    /// Whether an extra argument starts with any of `prefixes`.
+    fn names_any(&self, prefixes: &[&str]) -> bool {
+        self.extra_args
+            .iter()
+            .any(|arg| prefixes.iter().any(|prefix| arg.trim().starts_with(prefix)))
     }
 
     /// Whether the extra arguments choose the garbage collector.
@@ -739,6 +770,37 @@ mod tests {
                 .iter()
                 .filter(|option| COLLECTORS.contains(&option.as_str()));
             assert_eq!(named.collect::<Vec<_>>(), [collector]);
+        }
+    }
+    #[test]
+    fn the_heap_starts_small_and_shrinks_unless_told_otherwise() {
+        let options = |heap, args: &[&str]| {
+            JvmConfig::new("bridge.jar", ID)
+                .with_heap_mb(heap)
+                .with_extra_args(args.iter().map(|arg| arg.to_string()))
+                .options()
+        };
+        let count = |options: &[String], prefixes: &[&str]| {
+            options
+                .iter()
+                .filter(|option| prefixes.iter().any(|prefix| option.starts_with(prefix)))
+                .count()
+        };
+        let plain = options(1024, &["-Xmx768m"]);
+        for option in [
+            "-Xms32m",
+            "-XX:MinHeapFreeRatio=10",
+            "-XX:MaxHeapFreeRatio=30",
+        ] {
+            assert!(plain.contains(&option.into()), "{option}");
+        }
+        // The JVM refuses an initial heap above the maximum.
+        assert!(options(16, &[]).contains(&"-Xms16m".into()));
+        for named in ["-Xms256m", "-XX:InitialHeapSize=256m"] {
+            assert_eq!(count(&options(1024, &[named]), &INITIAL_HEAP), 1, "{named}");
+        }
+        for named in ["-XX:MinHeapFreeRatio=40", "-XX:MaxHeapFreeRatio=5"] {
+            assert_eq!(count(&options(1024, &[named]), &FREE_RATIOS), 1, "{named}");
         }
     }
     #[test]
